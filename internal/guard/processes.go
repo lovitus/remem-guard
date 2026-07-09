@@ -10,13 +10,14 @@ import (
 )
 
 type Proc struct {
-	PID      int32
-	PPID     int32
-	Name     string
-	NameNorm string
-	Exe      string
-	ExeNorm  string
-	RSSBytes uint64
+	PID            int32
+	PPID           int32
+	Name           string
+	NameNorm       string
+	Exe            string
+	ExeNorm        string
+	RSSBytes       uint64
+	FootprintBytes uint64
 }
 
 type procNameIndex map[string][]int32
@@ -79,6 +80,7 @@ func snapshotProcesses(commandWatchlist map[string]struct{}, groups []config.Gro
 		}
 		p := byPID[pid]
 		p.RSSBytes = mem.RSS
+		p.FootprintBytes = processFootprintBytes(pid)
 		byPID[pid] = p
 	}
 	for i := range procs {
@@ -89,6 +91,13 @@ func snapshotProcesses(commandWatchlist map[string]struct{}, groups []config.Gro
 	stats.RSS = time.Since(rssStart)
 	stats.Total = time.Since(start)
 	return procs, byPID, children, nameIndex, stats, nil
+}
+
+func procEffectiveBytes(p Proc) uint64 {
+	if p.FootprintBytes > p.RSSBytes {
+		return p.FootprintBytes
+	}
+	return p.RSSBytes
 }
 
 func markSubtreeRelevant(root int32, children map[int32][]int32, relevant map[int32]struct{}) {

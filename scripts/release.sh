@@ -19,11 +19,16 @@ build_one() {
   local goarch="$2"
   local suffix="$3"
   local extra_ldflags="$4"
+  local cgo_enabled="${5:-}"
   local bin_name="remem${suffix}"
   local target="$OUT_DIR/${bin_name}"
 
   echo "building ${goos}/${goarch} -> ${target}"
-  GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.version=${VERSION} ${extra_ldflags}" -o "$target" ./cmd/remem
+  if [[ -n "$cgo_enabled" ]]; then
+    CGO_ENABLED="$cgo_enabled" GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.version=${VERSION} ${extra_ldflags}" -o "$target" ./cmd/remem
+  else
+    GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "-s -w -X main.version=${VERSION} ${extra_ldflags}" -o "$target" ./cmd/remem
+  fi
 }
 
 build_macos_dmg() {
@@ -89,7 +94,7 @@ PLIST
   rm -rf "$stage_dir"
 }
 
-build_one darwin arm64 "-darwin-arm64" ""
+build_one darwin arm64 "-darwin-arm64" "" "1"
 build_one windows amd64 "-windows-amd64.exe" "-H=windowsgui"
 build_macos_dmg
 

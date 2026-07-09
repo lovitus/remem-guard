@@ -190,10 +190,11 @@ func (m *Monitor) scan(source string) {
 		if ov, ok := rules.commandLimits[p.NameNorm]; ok && ov > 0 {
 			limit = ov
 		}
-		if p.RSSBytes <= limit {
+		used := procEffectiveBytes(p)
+		if used <= limit {
 			continue
 		}
-		reason := fmt.Sprintf("command cap: %s pid=%d rss=%s limit=%s", p.Name, p.PID, formatGiB(p.RSSBytes), formatGiB(limit))
+		reason := fmt.Sprintf("command cap: %s pid=%d used=%s rss=%s footprint=%s limit=%s", p.Name, p.PID, formatGiB(used), formatGiB(p.RSSBytes), formatGiB(p.FootprintBytes), formatGiB(limit))
 		if m.killPID(p.PID, reason, killedPIDs) {
 			killed++
 		}
@@ -224,26 +225,43 @@ func (m *Monitor) scan(source string) {
 			continue
 		}
 
-		total := uint64(0)
+		totalRSS := uint64(0)
+		totalFootprint := uint64(0)
 		for _, p := range members {
-			total += p.RSSBytes
+			totalRSS += p.RSSBytes
+			totalFootprint += p.FootprintBytes
+		}
+		totalUsed := totalRSS
+		if totalFootprint > totalUsed {
+			totalUsed = totalFootprint
 		}
 		if perfActive {
-			m.logs.AddActionf("[perf-group] source=%s group=%s roots=%d members=%d total=%s limit=%s hit=%t", source, g.Name, len(roots), len(members), formatGiB(total), formatGiB(limit), total > limit)
+			m.logs.AddActionf("[perf-group] source=%s group=%s roots=%d members=%d total=%s rss=%s footprint=%s limit=%s hit=%t", source, g.Name, len(roots), len(members), formatGiB(totalUsed), formatGiB(totalRSS), formatGiB(totalFootprint), formatGiB(limit), totalUsed > limit)
 		}
 
-		m.touchGroupHeat(g.Name, total, limit)
-		if total <= limit {
+		m.touchGroupHeat(g.Name, totalUsed, limit)
+		if totalUsed <= limit {
 			continue
 		}
 
 		candidate, ok := largestKillableChild(g, roots, members)
 		if !ok {
-			m.logs.AddErrorf("group cap hit but no kill candidate: group=%s total=%s", g.Name, formatGiB(total))
+			m.logs.AddErrorf("group cap hit but no kill candidate: group=%s total=%s rss=%s footprint=%s", g.Name, formatGiB(totalUsed), formatGiB(totalRSS), formatGiB(totalFootprint))
 			continue
 		}
 
-		reason := fmt.Sprintf("group cap: %s total=%s > limit=%s, kill child=%s pid=%d rss=%s", g.Name, formatGiB(total), formatGiB(limit), candidate.Name, candidate.PID, formatGiB(candidate.RSSBytes))
+		reason := fmt.Sprintf("group cap: %s total=%s rss=%s footprint=%s > limit=%s, kill child=%s pid=%d used=%s rss=%s footprint=%s",
+			g.Name,
+			formatGiB(totalUsed),
+			formatGiB(totalRSS),
+			formatGiB(totalFootprint),
+			formatGiB(limit),
+			candidate.Name,
+			candidate.PID,
+			formatGiB(procEffectiveBytes(candidate)),
+			formatGiB(candidate.RSSBytes),
+			formatGiB(candidate.FootprintBytes),
+		)
 		if m.killPID(candidate.PID, reason, killedPIDs) {
 			killed++
 		}
@@ -464,14 +482,20 @@ func largestKillableChild(group config.GroupSpec, roots []int32, members []Proc)
 
 	var best Proc
 	bestSet := false
+	var bestRoot Proc
+	bestRootSet := false
 	for _, p := range members {
 		if _, isRoot := rootSet[p.PID]; isRoot {
+			if !groupProtectMatch(group, p) && (!bestRootSet || procEffectiveBytes(p) > procEffectiveBytes(bestRoot)) {
+				bestRoot = p
+				bestRootSet = true
+			}
 			continue
 		}
 		if groupProtectMatch(group, p) {
 			continue
 		}
-		if !bestSet || p.RSSBytes > best.RSSBytes {
+		if !bestSet || procEffectiveBytes(p) > procEffectiveBytes(best) {
 			best = p
 			bestSet = true
 		}
@@ -479,6 +503,9 @@ func largestKillableChild(group config.GroupSpec, roots []int32, members []Proc)
 
 	if bestSet {
 		return best, true
+	}
+	if bestRootSet {
+		return bestRoot, true
 	}
 	return Proc{}, false
 }
